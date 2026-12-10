@@ -14,7 +14,10 @@ import {
 } from '@/lib/client/scan';
 import ItemMeta from './ItemMeta';
 
-const DEFAULT_OPTIONS = { pad: 2, cornerRadius: 0 };
+const DEFAULT_OPTIONS = { pad: 2, cornerRadius: 0, sameSize: true };
+
+/** Detector settings: with "same size" on, two agreeing items are enough to set the unit size and the tolerance is wider. */
+const detectOptions = (o) => (o.sameSize ? { sizePriorMin: 2, sizeTolerance: 0.2 } : { sizePriorMin: 1000 });
 
 /**
  * Drop a scan → every item on it is detected, cut out and shown; each can be
@@ -37,6 +40,26 @@ export default function ScanWorkbench({ onSaved, onAuthError }) {
   };
   useEffect(() => revokeAll, []);
 
+  const detect = useCallback(async (decoded, file, opts) => {
+    setError('');
+    setStatus('Finding items…');
+    // Let the UI paint the preview before the heavy work.
+    await new Promise((r) => setTimeout(r, 30));
+    const { items } = detectItems(decoded, detectOptions(opts));
+    setDetected(items);
+    if (!items.length) {
+      setStatus('');
+      setCutouts([]);
+      setError('No items found. Is the scan background plain and the items spread out?');
+      return;
+    }
+    setStatus(`Cutting out ${items.length} item${items.length > 1 ? 's' : ''}…`);
+    await new Promise((r) => setTimeout(r, 30));
+    await buildCutouts(decoded, items, opts, file.name);
+    setStatus('');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const process = useCallback(async (file) => {
     setError('');
     setCutouts([]);
@@ -45,26 +68,13 @@ export default function ScanWorkbench({ onSaved, onAuthError }) {
     try {
       const decoded = await decodeScan(file);
       setScan({ file, image: decoded, previewUrl: decoded.previewUrl });
-      setStatus('Finding items…');
-      // Let the UI paint the preview before the heavy work.
-      await new Promise((r) => setTimeout(r, 30));
-      const { items } = detectItems(decoded);
-      setDetected(items);
-      if (!items.length) {
-        setStatus('');
-        setError('No items found. Is the scan background plain and the items spread out?');
-        return;
-      }
-      setStatus(`Cutting out ${items.length} item${items.length > 1 ? 's' : ''}…`);
-      await new Promise((r) => setTimeout(r, 30));
-      await buildCutouts(decoded, items, options, file.name);
-      setStatus('');
+      await detect(decoded, file, options);
     } catch (err) {
       setStatus('');
       setError(err.message || 'Could not read that file.');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [options]);
+  }, [options, detect]);
 
   async function buildCutouts(image, items, opts, scanName) {
     revokeAll();
@@ -93,7 +103,14 @@ export default function ScanWorkbench({ onSaved, onAuthError }) {
     if (!scan || !detected.length) return;
     buildCutouts(scan.image, detected, options, scan.file.name);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [options]);
+  }, [options.pad, options.cornerRadius]);
+
+  // Re-detect when the size assumption changes.
+  useEffect(() => {
+    if (!scan) return;
+    detect(scan.image, scan.file, options).catch((err) => setError(err.message));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [options.sameSize]);
 
   function onFiles(files) {
     const file = files?.[0];
@@ -212,6 +229,13 @@ export default function ScanWorkbench({ onSaved, onAuthError }) {
                 onChange={(e) => setOptions({ ...options, pad: Number(e.target.value) })}
               />
               <span className="mono">{options.pad}px</span>
+            </label>
+            <label title="Use the common item size to merge fragments and split touching items">
+              <input
+                type="checkbox" checked={options.sameSize}
+                onChange={(e) => setOptions({ ...options, sameSize: e.target.checked })}
+              />
+              Items are the same size
             </label>
             <label>
               Rounded corners

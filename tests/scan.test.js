@@ -9,6 +9,7 @@ import {
   convexHull,
   minAreaRect,
   applySizePrior,
+  findUnit,
   dropNested,
 } from '../lib/scan/segment.js';
 import { extractItem, itemFileName } from '../lib/scan/extract.js';
@@ -35,6 +36,46 @@ test('segmentScan finds all nine cards on the sample sheet', () => {
   }
   // The scanner-lid line down the left edge must not be glued to card 1.
   assert.ok(items[0].bbox.x > 15, `card 1 starts at x=${items[0].bbox.x}`);
+});
+
+// Two sheets of white-bordered cards on a white bed: borders vanish into the
+// bed, cards touch, and one sheet has an empty slot in its 3x3 layout.
+const sheets = [
+  { file: 'topps-sheet-2.png', count: 8, empty: [[61, 417]] },
+  { file: 'topps-sheet-3.png', count: 7, empty: [[61, 417], [213, 417]] },
+];
+for (const { file, count, empty } of sheets) {
+  test(`segmentScan finds all ${count} cards on ${file}`, () => {
+    const image = decodePng(fs.readFileSync(path.join(here, 'fixtures', file)));
+    const { items } = segmentScan(image);
+    assert.equal(items.length, count, JSON.stringify(items.map((i) => i.bbox)));
+    for (const item of items) {
+      const { bbox } = item;
+      assert.ok(bbox.width > 125 && bbox.width < 165, `width=${bbox.width}`);
+      assert.ok(bbox.height > 185 && bbox.height < 225, `height=${bbox.height}`);
+      assert.ok(Math.abs(item.angle) < 3, `angle=${item.angle}`);
+      // Columns start near x = 61 / 213 / 365; nothing is cut from the gaps.
+      assert.ok([61, 213, 365].some((x) => Math.abs(bbox.x - x) < 12), `x=${bbox.x}`);
+      // No phantom card in an empty slot.
+      for (const [ex, ey] of empty) {
+        assert.ok(Math.abs(bbox.x - ex) > 12 || Math.abs(bbox.y - ey) > 30, `phantom at ${ex},${ey}`);
+      }
+    }
+  });
+}
+
+test('gridSplit drops cells the item does not cover', () => {
+  // An L of three unit cards detected as one 2x2 blob.
+  const unitItem = (x, y, w, h) => ({
+    bbox: { x, y, width: w, height: h }, width: w, height: h,
+    quad: [[x, y], [x + w, y], [x + w, y + h], [x, y + h]], area: w * h, fill: 1, boxy: 1,
+  });
+  const items = [unitItem(0, 0, 100, 150), unitItem(300, 0, 100, 150), unitItem(500, 0, 100, 150),
+    { ...unitItem(0, 200, 200, 300), boxy: 0.75 }];
+  const coverage = (item, quad) => (quad[0][0] >= 100 && quad[0][1] >= 350 ? 0.02 : 0.97);
+  const out = applySizePrior(items, 1000, 1000, { minCount: 3, coverage });
+  assert.equal(out.length, 6, JSON.stringify(out.map((i) => i.bbox)));
+  assert.ok(!out.some((i) => i.bbox.x === 100 && i.bbox.y === 350));
 });
 
 test('segmentScan ignores an empty bed and handles a lone tilted item', () => {
@@ -119,13 +160,54 @@ test('applySizePrior merges stacked fragments and splits flush pairs', () => {
     unit(0, 160, 100, 60), unit(0, 240, 100, 60), // one card in two halves
     unit(120, 160, 200, 140), // two cards flush
   ];
-  const out = applySizePrior(items, 1000, 1000, 3);
+  const out = applySizePrior(items, 1000, 1000, { minCount: 3 });
   assert.equal(out.length, 6);
   const merged = out.find((i) => i.merged);
   assert.deepEqual(merged.bbox, { x: 0, y: 160, width: 100, height: 140 });
   const split = out.filter((i) => i.split);
   assert.equal(split.length, 2);
   assert.deepEqual(split.map((i) => i.bbox.x), [120, 220]);
+});
+
+test('applySizePrior ignores orientation and cuts 2x2 grids', () => {
+  const box = (x, y, w, h) => ({
+    bbox: { x, y, width: w, height: h },
+    quad: [[x, y], [x + w, y], [x + w, y + h], [x, y + h]],
+    angle: 0, width: w, height: h, area: w * h, fill: 1, boxy: 1,
+  });
+  // Two portrait photos, one landscape, one 2x2 block of landscape photos.
+  const items = [box(0, 0, 100, 150), box(120, 0, 100, 150), box(240, 0, 150, 100), box(0, 200, 310, 205)];
+  const out = applySizePrior(items, 1000, 1000, { minCount: 3, tol: 0.15 });
+  assert.equal(out.length, 7, JSON.stringify(out.map((i) => i.bbox)));
+  const cut = out.filter((i) => i.split);
+  assert.equal(cut.length, 4);
+  assert.ok(cut.every((i) => Math.abs(i.width - 155) < 1 && Math.abs(i.height - 102.5) < 1));
+});
+
+test('applySizePrior falls back to the splitter for offset neighbours', () => {
+  const box = (x, y, w, h) => ({
+    bbox: { x, y, width: w, height: h },
+    quad: [[x, y], [x + w, y], [x + w, y + h], [x, y + h]],
+    angle: 0, width: w, height: h, area: w * h, fill: 1, boxy: 1,
+  });
+  const items = [box(0, 0, 100, 150), box(120, 0, 100, 150), box(240, 0, 100, 150), box(0, 200, 190, 220)];
+  let asked = null;
+  const splitter = (item, unit, tol) => {
+    asked = { item, unit, tol };
+    return [box(0, 200, 100, 150), box(90, 270, 100, 150)];
+  };
+  const out = applySizePrior(items, 1000, 1000, { minCount: 3, splitter });
+  assert.deepEqual(asked.unit, { short: 100, long: 150, count: 3 });
+  assert.equal(out.length, 5);
+  assert.equal(out.filter((i) => i.split).length, 2);
+});
+
+test('findUnit needs agreement and ignores orientation', () => {
+  const dims = (w, h) => ({ width: w, height: h });
+  assert.equal(findUnit([dims(100, 150), dims(300, 80), dims(50, 50)], 3, 0.15), null);
+  assert.deepEqual(findUnit([dims(100, 150), dims(152, 98), dims(104, 146), dims(400, 400)], 3, 0.15), {
+    short: 100, long: 150, count: 3,
+  });
 });
 
 test('dropNested removes a box contained in another', () => {
