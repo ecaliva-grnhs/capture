@@ -165,9 +165,17 @@ transparent PNG — nothing is uploaded to do that. For each cutout:
 | Research | Claude + web search: what it is, origin, rarity, rough value, sources |
 | Save | PNG → private Supabase Storage bucket, metadata → `collection_items` |
 
-The Collection tab lists what you've kept; identify, research and delete work
-there too. The schema in `supabase/schema.sql` creates the table and the
-`archive` bucket — re-run it once after pulling this.
+If a crop is off, tap its outline on the scan: drag the corners to resize,
+the body to move, the handle (or the angle box) to rotate; Reset returns it to
+what the detector found, and "Add crop" makes a new one for anything missed.
+Each edit re-cuts that item.
+
+The Collection tab lists what you've kept, with filters (sport, brand, team,
+player, year, set, type, tag), search and sort. Hover a tile for a quick
+delete or a select box; "Select" turns on a bulk bar (set a field, add tags,
+identify, delete). Open a tile for identify, research, download and an inline
+edit of its details. The schema in `supabase/schema.sql` creates the table and
+the `archive` bucket — re-run it once after pulling this.
 
 Tips for good detection: plain scanner bed, a few millimetres between items,
 300 dpi or more. Items touching the scan edge are fine; items overlapping each

@@ -623,6 +623,60 @@ textarea {
   stroke-dasharray: 8 6;
 }
 
+.dropzone.has-scan {
+  cursor: default;
+}
+
+.scan-preview svg {
+  cursor: pointer;
+}
+
+.scan-preview svg.editing {
+  cursor: move;
+}
+
+.scan-preview g.selected polygon {
+  fill: rgba(139, 124, 246, 0.22);
+  stroke: #fff;
+  stroke-width: 2;
+}
+
+.scan-preview .handles .corner {
+  fill: #fff;
+  stroke: var(--accent);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+  cursor: nwse-resize;
+}
+
+.scan-preview .handles .rotate {
+  fill: var(--accent);
+  stroke: #fff;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+  cursor: grab;
+}
+
+.scan-preview .handles line {
+  stroke: #fff;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.edit-bar input.angle {
+  width: 64px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 4px 6px;
+  font: inherit;
+}
+
+.cutout.editing {
+  outline: 2px solid var(--accent);
+}
+
 .status {
   color: var(--text-dim);
   margin: 12px 0 0;
@@ -896,6 +950,181 @@ textarea {
   flex-direction: column;
   gap: 10px;
   padding-top: 6px;
+}
+
+/* Collection filters, selection and editing */
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 14px;
+}
+
+.filters .search {
+  flex: 1 1 220px;
+  min-width: 180px;
+}
+
+.filters input,
+.filters select,
+.bulk-bar input,
+.bulk-bar select,
+.edit-form input,
+.edit-form textarea {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 10px;
+  padding: 7px 10px;
+  font: inherit;
+  font-size: 14px;
+  max-width: 100%;
+}
+
+.filters select.active {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.filters button,
+.bulk-bar button {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 10px;
+  padding: 7px 12px;
+  font-size: 14px;
+}
+
+.filters button.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.filters button.link {
+  background: transparent;
+  border: none;
+  color: var(--accent);
+  padding: 4px 6px;
+}
+
+.bulk-bar {
+  background: var(--bg-elev);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  position: sticky;
+  top: 8px;
+  z-index: 5;
+}
+
+.bulk-bar label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bulk-bar input {
+  width: 150px;
+}
+
+.bulk-bar .sep {
+  width: 1px;
+  height: 22px;
+  background: var(--border);
+}
+
+.bulk-bar button.danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.tile-top {
+  position: relative;
+}
+
+.tile-top .tile-image {
+  width: 100%;
+}
+
+.tile-check {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.tile-check input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.tile-delete {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 18px;
+  line-height: 1;
+  opacity: 0;
+  transition: opacity 0.12s, background 0.12s;
+}
+
+.tile-delete:hover {
+  background: var(--danger);
+}
+
+.tile:hover .tile-check,
+.tile:hover .tile-delete,
+.tile:focus-within .tile-check,
+.tile:focus-within .tile-delete,
+.grid.selecting .tile-check,
+.tile.selected .tile-check {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .tile-check,
+  .tile-delete {
+    opacity: 1;
+  }
+}
+
+.tile.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.grid.selecting .tile-image {
+  cursor: pointer;
+}
+
+.edit-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 8px 12px;
+}
+
+.edit-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.edit-form label.wide,
+.edit-form .row-actions {
+  grid-column: 1 / -1;
 }
 
 @media (max-width: 600px) {

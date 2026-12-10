@@ -140,6 +140,26 @@ cutout to a canvas → PNG blob. Identify/research send a ≤1600px JPEG of the
 cutout; save sends the full PNG as base64. All on the main thread (≈1 s for a
 9-up sheet); a worker is the obvious next step if scans get huge.
 
+**Crop editing.** `detected` (the item list) is editable state: tapping an
+outline selects it and shows corner handles (resize in the item's own
+rotated frame, so it stays a rectangle), a draggable body (move) and a
+rotate handle; the edit bar has a numeric angle, Straighten, Reset (back to
+the detector's quad), Remove crop, and Add crop (a unit-sized rectangle at
+the centre). The geometry is in `lib/scan/edit.js` (pure, tested in
+`tests/edit.test.js`). A commit re-cuts just that item via `renderCutout`
+and clears its `saved` flag, so a re-cropped item can be saved again (as a
+new row; the old one is not replaced).
+
+### Collection (`components/archive/CollectionGrid.jsx`)
+
+Filter menus come from `/api/archive/facets` (only values that exist are
+offered), plus a debounced search box and a sort menu; every change
+re-queries the list (offset-paged). Hover a tile for a quick delete and a
+select checkbox; "Select" mode shows a sticky bulk bar (set a field, add
+tags, identify, delete) that calls the bulk `PATCH`/`DELETE` on
+`/api/archive/items`. "Edit" in an open tile is an inline form for the
+identification fields, tags and notes (single-item `PATCH`).
+
 ## Security model
 
 - **Fails closed.** Every route except `GET /api/health` requires `CAPTURE_TOKEN`
@@ -175,7 +195,10 @@ All require the capture token except `GET /api/health`. Handlers live under
 | `GET` | `/api/tags?tag=` | Filter-aware tag counts. |
 | `GET|POST` | `/api/maintenance/backfill?limit=` | Repair degraded entries (cron + manual). |
 | `POST` | `/api/archive/items` | Save a cutout `{ image: <base64 png>, filename?, meta?, … }`. `201`. |
-| `GET` | `/api/archive/items?limit=&before=&tag=` | Collection, newest first, with signed image URLs. |
+| `GET` | `/api/archive/items?limit=&offset=&sort=&q=&tag=&category=&sport=&brand=&team=&subject=&year=&set=&position=` | Collection with signed image URLs. `sort`: `newest` (default), `oldest`, `title`, `player`, `brand`, `year`, `year-desc`. Exact-match filters on `meta` fields; `q` is a substring search over title/player/team/brand/set/notes. Offset-paged (`nextOffset`). |
+| `PATCH` | `/api/archive/items` | Bulk edit `{ ids, title?, category?, notes?, tags?, addTags?, removeTags?, meta? }`; `meta` merges per key (`null`/`''` removes). ≤200 ids. |
+| `DELETE` | `/api/archive/items` | Bulk delete `{ ids }` (rows + files). |
+| `GET` | `/api/archive/facets` | Distinct values + counts for sport/brand/team/subject/year/set/position, category and tag (drives the filter menus). |
 | `GET|PATCH|DELETE` | `/api/archive/items/:id` | Read / edit (`title`, `tags`, `meta`, `research`, `notes`) / remove (row + file). |
 | `POST` | `/api/archive/identify` | `{ image }` or `{ id }` → what is printed on the item (Claude vision). |
 | `POST` | `/api/archive/research` | `{ image, metadata? }` or `{ id }` → what it is, rarity, value, sources (Claude + web search). |
@@ -295,8 +318,9 @@ app/
     tags/route.js              tag counts
     health/route.js            unauthenticated config check
     maintenance/backfill/route.js   repair pass (cron + manual)
-    archive/items/route.js     POST save cutout, GET collection
+    archive/items/route.js     POST save cutout, GET collection (filters/sort), bulk PATCH/DELETE
     archive/items/[id]/route.js GET, PATCH, DELETE
+    archive/facets/route.js    filter values + counts
     archive/identify/route.js  Claude vision → printed metadata
     archive/research/route.js  Claude + web search → identification, value, sources
 components/                    EntryCard, ComposeSheet, TokenGate
@@ -317,6 +341,7 @@ lib/
   client/scan.js               decode scan, render cutouts, download/zip
   scan/segment.js              item detection (pure JS, no deps)
   scan/extract.js              de-rotated transparent cutout
+  scan/edit.js                 hand-edit a crop: resize/move/rotate, stays a rectangle
   scan/zip.js                  store-only ZIP writer
   archive/client.js            Claude client for archive calls
   archive/identify.js          structured-output identification

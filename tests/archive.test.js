@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { identifyItem, normalizeIdentification, IDENTIFY_SCHEMA } from '../lib/archive/identify.js';
 import { researchItem, normalizeResearch, searchedUrls } from '../lib/archive/research.js';
 import { imageSource, parseJsonText } from '../lib/archive/client.js';
-import { decodePngPayload, tagList } from '../lib/archive/items.js';
+import { decodePngPayload, tagList, countFacets, mergeBulkPatch, idList, filterText, listItems, SORTS } from '../lib/archive/items.js';
 
 const PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 
@@ -139,4 +139,71 @@ test('decodePngPayload accepts PNG only, within the cap', () => {
   assert.throws(() => decodePngPayload(''), /required/);
   assert.throws(() => decodePngPayload('aGVsbG8gd29ybGQgdGhpcyBpcyBub3QgYSBwbmc='), /PNG/);
   assert.deepEqual(tagList(['A', 'a', '#b', 3]), ['a', 'b']);
+});
+
+test('countFacets counts identification values, categories and tags', () => {
+  const rows = [
+    { category: 'card', tags: ['mlb', 'topps'], meta: { sport: 'Baseball', team: 'Yankees', year: 1987 } },
+    { category: 'card', tags: ['mlb'], meta: { sport: 'Baseball', team: 'Twins', year: '1987' } },
+    { category: 'photo', tags: null, meta: { sport: '', team: null } },
+  ];
+  const f = countFacets(rows);
+  assert.deepEqual(f.sport, [{ value: 'Baseball', count: 2 }]);
+  assert.deepEqual(f.year, [{ value: '1987', count: 2 }]);
+  assert.deepEqual(f.team, [{ value: 'Twins', count: 1 }, { value: 'Yankees', count: 1 }]);
+  assert.deepEqual(f.category, [{ value: 'card', count: 2 }, { value: 'photo', count: 1 }]);
+  assert.deepEqual(f.tag, [{ value: 'mlb', count: 2 }, { value: 'topps', count: 1 }]);
+  assert.deepEqual(f.brand, []);
+});
+
+test('mergeBulkPatch merges meta, adds/removes tags, and refuses empty patches', () => {
+  const row = { title: 'Old', tags: ['a', 'b'], meta: { team: 'Twins', year: 1987 } };
+  assert.deepEqual(mergeBulkPatch(row, { meta: { team: 'Yankees', year: '' , brand: ' Topps ' } }), {
+    meta: { team: 'Yankees', brand: 'Topps' },
+  });
+  assert.deepEqual(mergeBulkPatch(row, { addTags: ['C', '#b'], removeTags: ['a'] }), { tags: ['b', 'c'] });
+  assert.deepEqual(mergeBulkPatch(row, { tags: ['x'], addTags: ['y'] }), { tags: ['x', 'y'] });
+  assert.equal(mergeBulkPatch(row, { meta: { title: 'New title' } }).title, 'New title');
+  assert.throws(() => mergeBulkPatch(row, {}), /Nothing to update/);
+  assert.throws(() => mergeBulkPatch(row, { meta: 'x' }), /must be an object/);
+});
+
+test('idList validates and dedupes, filterText strips query syntax', () => {
+  const id = '123e4567-e89b-12d3-a456-426614174000';
+  assert.deepEqual(idList([id, id]), [id]);
+  assert.throws(() => idList([]), /non-empty/);
+  assert.throws(() => idList(['nope']), /Invalid item id/);
+  assert.equal(filterText('  New York (Yankees), "1987"  '), 'New York Yankees 1987');
+  assert.equal(filterText(42), '');
+});
+
+test('listItems applies filters, search, sort and offset paging', async () => {
+  const calls = [];
+  const chain = {
+    select: (f) => (calls.push(['select', f]), chain),
+    contains: (c, v) => (calls.push(['contains', c, v]), chain),
+    eq: (c, v) => (calls.push(['eq', c, v]), chain),
+    or: (v) => (calls.push(['or', v]), chain),
+    order: (c, o) => (calls.push(['order', c, o]), chain),
+    range: (a, b) => (calls.push(['range', a, b]), chain),
+    then: (resolve) => resolve({ data: [{ id: '1', storage_path: 'p' }], error: null }),
+  };
+  const supabase = {
+    from: () => chain,
+    storage: { from: () => ({ createSignedUrl: async () => ({ data: { signedUrl: 'https://x/y' } }) }) },
+  };
+  const out = await listItems(
+    { limit: 1, offset: 3, sort: 'year-desc', q: 'Rickey, (Henderson)', tag: 'mlb', filters: { team: "A's", bogus: 'x' } },
+    { supabase }
+  );
+  assert.equal(out.items[0].image_url, 'https://x/y');
+  assert.equal(out.nextOffset, 4);
+  assert.ok(calls.some((c) => c[0] === 'contains' && c[2][0] === 'mlb'));
+  assert.ok(calls.some((c) => c[0] === 'eq' && c[1] === 'meta->>team' && c[2] === 'A s'));
+  assert.ok(!calls.some((c) => c[0] === 'eq' && c[1] === 'meta->>bogus'));
+  const or = calls.find((c) => c[0] === 'or')[1];
+  assert.ok(or.includes('title.ilike.*Rickey Henderson*') && !or.includes('('));
+  assert.deepEqual(calls.find((c) => c[0] === 'order').slice(1), ['meta->>year', { ascending: false, nullsFirst: false }]);
+  assert.deepEqual(calls.find((c) => c[0] === 'range').slice(1), [3, 3]);
+  assert.ok(Object.keys(SORTS).includes('newest'));
 });

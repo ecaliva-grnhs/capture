@@ -12,6 +12,18 @@ import {
   downloadZip,
   itemFileName,
 } from '@/lib/client/scan';
+import {
+  resizeCorner,
+  moveQuad,
+  rotateQuad,
+  setAngle,
+  quadAt,
+  centreOf,
+  cornerNear,
+  containsPoint,
+  itemWithQuad,
+  frameOf,
+} from '@/lib/scan/edit';
 import ItemMeta from './ItemMeta';
 
 const DEFAULT_OPTIONS = { pad: 2, cornerRadius: 0, sameSize: true };
@@ -21,18 +33,22 @@ const detectOptions = (o) => (o.sameSize ? { sizePriorMin: 2, sizeTolerance: 0.2
 
 /**
  * Drop a scan → every item on it is detected, cut out and shown; each can be
- * identified, researched, downloaded or saved to the collection.
+ * identified, researched, downloaded or saved to the collection. Any crop
+ * can be nudged by hand (corners, position, angle), re-cut, or added.
  */
 export default function ScanWorkbench({ onSaved, onAuthError }) {
   const [scan, setScan] = useState(null); // { file, image, previewUrl }
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
-  const [detected, setDetected] = useState([]); // segmentScan items
+  const [detected, setDetected] = useState([]); // segmentScan items (editable)
   const [cutouts, setCutouts] = useState([]); // [{ id, item, blob, url, width, height, filename, enabled, meta, research, busy, saved }]
   const [options, setOptions] = useState(DEFAULT_OPTIONS);
   const [dragging, setDragging] = useState(false);
+  const [selected, setSelected] = useState(null); // item id being edited
   const inputRef = useRef(null);
+  const previewRef = useRef(null);
   const urls = useRef([]);
+  const original = useRef(new Map()); // id → quad as detected (for Reset)
 
   const revokeAll = () => {
     urls.current.forEach((u) => URL.revokeObjectURL(u));
@@ -42,15 +58,17 @@ export default function ScanWorkbench({ onSaved, onAuthError }) {
 
   const detect = useCallback(async (decoded, file, opts) => {
     setError('');
+    setSelected(null);
     setStatus('Finding items…');
     // Let the UI paint the preview before the heavy work.
     await new Promise((r) => setTimeout(r, 30));
     const { items } = detectItems(decoded, detectOptions(opts));
     setDetected(items);
+    original.current = new Map(items.map((it) => [it.id, it.quad]));
     if (!items.length) {
       setStatus('');
       setCutouts([]);
-      setError('No items found. Is the scan background plain and the items spread out?');
+      setError('No items found. Is the scan background plain and the items spread out? You can still add a crop by hand.');
       return;
     }
     setStatus(`Cutting out ${items.length} item${items.length > 1 ? 's' : ''}…`);
@@ -76,9 +94,11 @@ export default function ScanWorkbench({ onSaved, onAuthError }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [options, detect]);
 
+  const baseName = (name) => (name || 'scan').replace(/\.[a-z0-9]+$/i, '');
+
   async function buildCutouts(image, items, opts, scanName) {
     revokeAll();
-    const base = (scanName || 'scan').replace(/\.[a-z0-9]+$/i, '');
+    const base = baseName(scanName);
     const out = [];
     for (const item of items) {
       const cut = await renderCutout(image, item, opts);
@@ -101,7 +121,22 @@ export default function ScanWorkbench({ onSaved, onAuthError }) {
   // Re-render cutouts when crop options change.
   useEffect(() => {
     if (!scan || !detected.length) return;
-    buildCutouts(scan.image, detected, options, scan.file.name);
+    setCutouts((prev) => {
+      // Keep per-item state (metadata, names) across a re-render.
+      const keep = new Map(prev.map((c) => [c.id, c]));
+      (async () => {
+        revokeAll();
+        const out = [];
+        for (const item of detected) {
+          const cut = await renderCutout(scan.image, item, options);
+          urls.current.push(cut.url);
+          const old = keep.get(item.id);
+          out.push(old ? { ...old, item, ...cut } : freshCutout(item, cut));
+        }
+        setCutouts(out);
+      })();
+      return prev;
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [options.pad, options.cornerRadius]);
 
@@ -112,6 +147,20 @@ export default function ScanWorkbench({ onSaved, onAuthError }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [options.sameSize]);
 
+  function freshCutout(item, cut) {
+    return {
+      id: item.id,
+      item,
+      ...cut,
+      filename: `${baseName(scan?.file.name)}-${String(item.id).padStart(2, '0')}.png`,
+      enabled: true,
+      meta: null,
+      research: null,
+      busy: '',
+      saved: null,
+    };
+  }
+
   function onFiles(files) {
     const file = files?.[0];
     if (file && file.type.startsWith('image/')) process(file);
@@ -121,6 +170,65 @@ export default function ScanWorkbench({ onSaved, onAuthError }) {
   function patch(id, changes) {
     setCutouts((prev) => prev.map((c) => (c.id === id ? { ...c, ...(typeof changes === 'function' ? changes(c) : changes) } : c)));
   }
+
+  // --- crop editing -------------------------------------------------------
+
+  /** Live update while dragging: outline only. */
+  function changeItem(item) {
+    setDetected((prev) => prev.map((it) => (it.id === item.id ? item : it)));
+  }
+
+  /** Drag finished: re-cut this one item. A re-cropped item is no longer "saved". */
+  async function commitItem(item) {
+    changeItem(item);
+    const cut = await renderCutout(scan.image, item, options);
+    urls.current.push(cut.url);
+    setCutouts((prev) => {
+      const old = prev.find((c) => c.id === item.id);
+      if (!old) return [...prev, freshCutout(item, cut)];
+      return prev.map((c) => (c.id === item.id ? { ...c, item, ...cut, saved: null } : c));
+    });
+  }
+
+  function setQuad(id, quad) {
+    const item = detected.find((it) => it.id === id);
+    if (item) commitItem(itemWithQuad(item, quad, scan.image.width, scan.image.height));
+  }
+
+  function resetItem(id) {
+    const quad = original.current.get(id);
+    const item = detected.find((it) => it.id === id);
+    if (quad && item) commitItem({ ...itemWithQuad(item, quad, scan.image.width, scan.image.height), edited: false });
+  }
+
+  function removeItem(id) {
+    setDetected((prev) => prev.filter((it) => it.id !== id));
+    setCutouts((prev) => prev.filter((c) => c.id !== id));
+    if (selected === id) setSelected(null);
+  }
+
+  function addItem() {
+    if (!scan) return;
+    const { width, height } = scan.image;
+    const sizes = detected.map((it) => [it.width, it.height]);
+    const median = (arr) => arr.slice().sort((a, b) => a - b)[arr.length >> 1];
+    const w = sizes.length ? median(sizes.map((s) => s[0])) : width * 0.25;
+    const h = sizes.length ? median(sizes.map((s) => s[1])) : height * 0.25;
+    const id = detected.reduce((m, it) => Math.max(m, it.id), 0) + 1;
+    const item = itemWithQuad({ id }, quadAt(width / 2, height / 2, w, h), width, height);
+    item.added = true;
+    setDetected((prev) => [...prev, item]);
+    setSelected(id);
+    commitItem(item);
+    previewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function editItem(id) {
+    setSelected(id);
+    previewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  // --- model + storage ----------------------------------------------------
 
   async function withBusy(id, label, fn) {
     patch(id, { busy: label });
@@ -176,6 +284,7 @@ export default function ScanWorkbench({ onSaved, onAuthError }) {
     });
 
   const enabled = cutouts.filter((c) => c.enabled);
+  const selectedItem = detected.find((it) => it.id === selected) || null;
 
   async function saveAll() {
     for (const c of enabled) if (!c.saved) await save(c);
@@ -187,14 +296,15 @@ export default function ScanWorkbench({ onSaved, onAuthError }) {
   return (
     <section className="workbench">
       <div
-        className={`dropzone${dragging ? ' over' : ''}`}
+        ref={previewRef}
+        className={`dropzone${dragging ? ' over' : ''}${scan ? ' has-scan' : ''}`}
         onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
         onDragLeave={() => setDragging(false)}
         onDrop={(e) => { e.preventDefault(); setDragging(false); onFiles(e.dataTransfer.files); }}
-        onClick={() => inputRef.current?.click()}
+        onClick={() => { if (!scan) inputRef.current?.click(); }}
         role="button"
         tabIndex={0}
-        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') inputRef.current?.click(); }}
+        onKeyDown={(e) => { if (!scan && (e.key === 'Enter' || e.key === ' ')) inputRef.current?.click(); }}
       >
         <input
           ref={inputRef}
@@ -204,7 +314,16 @@ export default function ScanWorkbench({ onSaved, onAuthError }) {
           onChange={(e) => { onFiles(e.target.files); e.target.value = ''; }}
         />
         {scan ? (
-          <ScanPreview previewUrl={scan.previewUrl} image={scan.image} items={detected} cutouts={cutouts} />
+          <ScanEditor
+            previewUrl={scan.previewUrl}
+            image={scan.image}
+            items={detected}
+            cutouts={cutouts}
+            selected={selected}
+            onSelect={setSelected}
+            onChange={changeItem}
+            onCommit={commitItem}
+          />
         ) : (
           <div className="dropzone-empty">
             <strong>Drop a scan here</strong>
@@ -212,6 +331,38 @@ export default function ScanWorkbench({ onSaved, onAuthError }) {
           </div>
         )}
       </div>
+
+      {scan && (
+        <div className="toolbar edit-bar">
+          {selectedItem ? (
+            <>
+              <span className="count">Editing #{selectedItem.id}</span>
+              <span className="dim small">Drag corners to resize, the body to move, the handle to rotate.</span>
+              <label>
+                Angle
+                <input
+                  type="number" step="0.5" className="angle"
+                  value={Number(selectedItem.angle.toFixed(1))}
+                  onChange={(e) => setQuad(selectedItem.id, setAngle(selectedItem.quad, Number(e.target.value) || 0))}
+                />
+                <span className="mono">°</span>
+              </label>
+              <button onClick={() => setQuad(selectedItem.id, setAngle(selectedItem.quad, 0))} disabled={Math.abs(selectedItem.angle) < 0.05}>
+                Straighten
+              </button>
+              <button onClick={() => resetItem(selectedItem.id)} disabled={!original.current.has(selectedItem.id)}>Reset</button>
+              <button className="danger" onClick={() => removeItem(selectedItem.id)}>Remove crop</button>
+              <button className="primary" onClick={() => setSelected(null)}>Done</button>
+            </>
+          ) : (
+            <>
+              <span className="dim small">Tap an outline to adjust its crop.</span>
+              <button onClick={addItem}>Add crop</button>
+              <button onClick={() => inputRef.current?.click()}>Replace scan</button>
+            </>
+          )}
+        </div>
+      )}
 
       {status && <p className="status">{status}</p>}
       {error && <p className="error">{error}</p>}
@@ -247,7 +398,7 @@ export default function ScanWorkbench({ onSaved, onAuthError }) {
             </label>
           </div>
           <div className="toolbar">
-            <button onClick={() => downloadZip(enabled, `${scan.file.name.replace(/\.[a-z0-9]+$/i, '')}-cutouts.zip`)} disabled={!enabled.length}>
+            <button onClick={() => downloadZip(enabled, `${baseName(scan.file.name)}-cutouts.zip`)} disabled={!enabled.length}>
               Download all (.zip)
             </button>
             <button onClick={identifyAll} disabled={!enabled.length}>Identify all</button>
@@ -256,7 +407,7 @@ export default function ScanWorkbench({ onSaved, onAuthError }) {
 
           <ul className="cutouts">
             {cutouts.map((c) => (
-              <li key={c.id} className={`cutout${c.enabled ? '' : ' off'}`}>
+              <li key={c.id} className={`cutout${c.enabled ? '' : ' off'}${selected === c.id ? ' editing' : ''}`}>
                 <div className="cutout-image">
                   <img src={c.url} alt={`Item ${c.id}`} />
                   <label className="cutout-toggle">
@@ -273,9 +424,11 @@ export default function ScanWorkbench({ onSaved, onAuthError }) {
                   />
                   <div className="dim small">
                     {c.width}×{c.height}px · {Math.abs(c.item.angle) >= 0.5 ? `${c.item.angle.toFixed(1)}° corrected` : 'straight'}
+                    {c.item.edited && ' · hand-cropped'}
                   </div>
                   <ItemMeta meta={c.meta} research={c.research} />
                   <div className="row-actions">
+                    <button onClick={() => editItem(c.id)}>{selected === c.id ? 'Editing…' : 'Edit crop'}</button>
                     <button onClick={() => downloadBlob(c.blob, c.filename)}>Download</button>
                     <button onClick={() => identify(c)} disabled={Boolean(c.busy)}>{c.meta ? 'Re-identify' : 'Identify'}</button>
                     <button onClick={() => research(c)} disabled={Boolean(c.busy)}>{c.research ? 'Re-research' : 'Research'}</button>
@@ -294,21 +447,140 @@ export default function ScanWorkbench({ onSaved, onAuthError }) {
   );
 }
 
-/** The scan with each detected rectangle outlined. */
-function ScanPreview({ previewUrl, image, items, cutouts }) {
+/** How far (in image pixels) the rotate handle sits above the top edge, at screen scale k. */
+const ROTATE_GAP_PX = 28;
+const HANDLE_PX = 7;
+const HIT_PX = 14;
+
+/**
+ * The scan with each rectangle outlined; the selected one gets corner
+ * handles (resize), a body you can drag (move) and a rotate handle.
+ */
+function ScanEditor({ previewUrl, image, items, cutouts, selected, onSelect, onChange, onCommit }) {
+  const svgRef = useRef(null);
+  const drag = useRef(null);
+  const [k, setK] = useState(1); // image pixels per screen pixel
+
+  useEffect(() => {
+    const measure = () => {
+      const w = svgRef.current?.getBoundingClientRect().width;
+      if (w) setK(image.width / w);
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [image.width]);
+
   const off = new Set(cutouts.filter((c) => !c.enabled).map((c) => c.id));
+  const sel = items.find((it) => it.id === selected) || null;
+
+  const toImage = (e) => {
+    const r = svgRef.current.getBoundingClientRect();
+    return [((e.clientX - r.left) / r.width) * image.width, ((e.clientY - r.top) / r.height) * image.height];
+  };
+
+  const rotateHandle = (quad) => {
+    const f = frameOf(quad);
+    const mid = [(quad[0][0] + quad[1][0]) / 2, (quad[0][1] + quad[1][1]) / 2];
+    const gap = ROTATE_GAP_PX * k;
+    return [mid[0] - f.v[0] * gap, mid[1] - f.v[1] * gap];
+  };
+
+  function onPointerDown(e) {
+    if (e.button != null && e.button !== 0) return;
+    const p = toImage(e);
+    const hit = HIT_PX * k;
+    if (sel) {
+      const corner = cornerNear(sel.quad, p, hit);
+      if (corner >= 0) return start(e, { mode: 'corner', corner, item: sel });
+      const rh = rotateHandle(sel.quad);
+      if (Math.hypot(rh[0] - p[0], rh[1] - p[1]) <= hit) {
+        const c = centreOf(sel.quad);
+        return start(e, { mode: 'rotate', item: sel, a0: Math.atan2(p[1] - c[1], p[0] - c[0]) });
+      }
+      if (containsPoint(sel.quad, p)) return start(e, { mode: 'move', item: sel, p0: p });
+    }
+    // Topmost item under the pointer becomes the selection (and can be moved at once).
+    const under = [...items].reverse().find((it) => containsPoint(it.quad, p));
+    onSelect(under ? under.id : null);
+    if (under) start(e, { mode: 'move', item: under, p0: p });
+  }
+
+  function start(e, state) {
+    e.preventDefault();
+    e.stopPropagation();
+    drag.current = { ...state, startQuad: state.item.quad, moved: false };
+    svgRef.current.setPointerCapture?.(e.pointerId);
+  }
+
+  function onPointerMove(e) {
+    const d = drag.current;
+    if (!d) return;
+    const p = toImage(e);
+    let quad;
+    if (d.mode === 'corner') quad = resizeCorner(d.startQuad, d.corner, p, 8 * k);
+    else if (d.mode === 'move') quad = moveQuad(d.startQuad, p[0] - d.p0[0], p[1] - d.p0[1]);
+    else {
+      const c = centreOf(d.startQuad);
+      const a = Math.atan2(p[1] - c[1], p[0] - c[0]);
+      let deg = ((a - d.a0) * 180) / Math.PI;
+      if (e.shiftKey) deg = Math.round(deg / 5) * 5;
+      quad = rotateQuad(d.startQuad, deg);
+    }
+    d.moved = true;
+    d.last = itemWithQuad(d.item, quad, image.width, image.height);
+    onChange(d.last);
+  }
+
+  function onPointerUp(e) {
+    const d = drag.current;
+    drag.current = null;
+    svgRef.current?.releasePointerCapture?.(e.pointerId);
+    if (d?.moved && d.last) onCommit(d.last);
+  }
+
+  const handleR = HANDLE_PX * k;
+  const fontSize = Math.max(12 * k, image.width * 0.02);
+
   return (
-    <div className="scan-preview">
-      <img src={previewUrl} alt="Scan" />
-      <svg viewBox={`0 0 ${image.width} ${image.height}`} preserveAspectRatio="none">
+    <div className="scan-preview" onClick={(e) => e.stopPropagation()}>
+      <img src={previewUrl} alt="Scan" draggable={false} />
+      <svg
+        ref={svgRef}
+        viewBox={`0 0 ${image.width} ${image.height}`}
+        preserveAspectRatio="none"
+        className={sel ? 'editing' : ''}
+        style={{ touchAction: 'none' }}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+      >
         {items.map((it) => (
-          <g key={it.id} className={off.has(it.id) ? 'off' : ''}>
+          <g key={it.id} className={`${off.has(it.id) ? 'off' : ''}${selected === it.id ? ' selected' : ''}`}>
             <polygon points={it.quad.map((p) => p.join(',')).join(' ')} />
-            <text x={it.quad[0][0] + image.width * 0.01} y={it.quad[0][1] + image.height * 0.03} fontSize={image.width * 0.03}>
+            <text x={it.quad[0][0] + fontSize * 0.5} y={it.quad[0][1] + fontSize * 1.2} fontSize={fontSize}>
               {it.id}
             </text>
           </g>
         ))}
+        {sel && (
+          <g className="handles">
+            {(() => {
+              const rh = rotateHandle(sel.quad);
+              const mid = [(sel.quad[0][0] + sel.quad[1][0]) / 2, (sel.quad[0][1] + sel.quad[1][1]) / 2];
+              return (
+                <>
+                  <line x1={mid[0]} y1={mid[1]} x2={rh[0]} y2={rh[1]} />
+                  <circle className="rotate" cx={rh[0]} cy={rh[1]} r={handleR} />
+                </>
+              );
+            })()}
+            {sel.quad.map(([x, y], i) => (
+              <rect key={i} className="corner" x={x - handleR} y={y - handleR} width={handleR * 2} height={handleR * 2} />
+            ))}
+          </g>
+        )}
       </svg>
     </div>
   );
