@@ -288,3 +288,50 @@ begin
   return true;
 end;
 $$;
+
+-- ---------------------------------------------------------------------------
+-- collection_items — the archive: one row per cutout from a scan
+-- ---------------------------------------------------------------------------
+-- The PNG itself lives in the private storage bucket below at `storage_path`;
+-- the API hands the browser short-lived signed URLs. `meta` is what Claude read
+-- off the item (title, year, brand, set, number, team, transcribed text…);
+-- `research` is the web-researched write-up (identification, rarity, value,
+-- sources). Both are JSON so new fields never need a migration.
+
+create table if not exists collection_items (
+  id            uuid primary key default gen_random_uuid(),
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now(),
+  title         text not null default 'Untitled item',
+  category      text not null default 'item',
+  filename      text not null,
+  storage_path  text not null unique,
+  width         integer,
+  height        integer,
+  source_scan   text,
+  scan_index    integer,
+  meta          jsonb not null default '{}'::jsonb,
+  research      jsonb,
+  tags          text[] not null default '{}',
+  notes         text
+);
+
+drop trigger if exists collection_items_set_updated_at on collection_items;
+create trigger collection_items_set_updated_at
+  before update on collection_items
+  for each row execute function set_updated_at();
+
+create index if not exists collection_items_created_at_idx
+  on collection_items (created_at desc);
+
+create index if not exists collection_items_tags_idx
+  on collection_items using gin (tags);
+
+create index if not exists collection_items_meta_idx
+  on collection_items using gin (meta jsonb_path_ops);
+
+-- Private bucket for the cutout PNGs. The service-role key reads and writes
+-- it; nothing is public, the capture token stays the only credential.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('archive', 'archive', false, 12582912, array['image/png'])
+on conflict (id) do nothing;

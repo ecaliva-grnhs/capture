@@ -152,6 +152,27 @@ Tag counts for the filter chips, scoped to any tags already selected.
 Repair entries saved while enrichment was unavailable. Processes a small batch
 per call and reports `remaining`; the Vercel cron runs it hourly.
 
+## Archive: scan → cutouts → collection
+
+Open `/archive` and drop a flatbed scan (a sheet of trading cards, photos,
+tickets…). In the browser, every item is detected, de-rotated and cut out as a
+transparent PNG — nothing is uploaded to do that. For each cutout:
+
+| Action | What happens |
+| --- | --- |
+| Download / Download all | PNG per item, or one `.zip` |
+| Identify | Claude reads the item: title, player/subject, year, brand, set, number, team, position, printed text, condition |
+| Research | Claude + web search: what it is, origin, rarity, rough value, sources |
+| Save | PNG → private Supabase Storage bucket, metadata → `collection_items` |
+
+The Collection tab lists what you've kept; identify, research and delete work
+there too. The schema in `supabase/schema.sql` creates the table and the
+`archive` bucket — re-run it once after pulling this.
+
+Tips for good detection: plain scanner bed, a few millimetres between items,
+300 dpi or more. Items touching the scan edge are fine; items overlapping each
+other are not.
+
 ## Apple Shortcut
 
 Create a Shortcut with a **Get Contents of URL** action:

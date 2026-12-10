@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import EntryCard from '@/components/EntryCard';
 import ComposeSheet from '@/components/ComposeSheet';
 import TokenGate from '@/components/TokenGate';
@@ -233,6 +234,9 @@ export default function Home() {
           {entries.length}
           {searching ? ' results' : ''}
         </span>
+        <Link href="/archive" className="header-link">
+          Archive →
+        </Link>
       </header>
 
       <div className="searchbar">
