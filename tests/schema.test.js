@@ -143,3 +143,11 @@ test('schema is idempotent — no bare creates that would fail on re-run', () =>
   assert.equal(bareCreateTable, false, 'create table must use IF NOT EXISTS');
   assert.equal(bareCreateIndex, false, 'create index must use IF NOT EXISTS');
 });
+
+test('collection_items table and archive bucket exist for the archive', () => {
+  assert.match(sql, /create table if not exists collection_items/);
+  for (const column of ['storage_path', 'meta', 'research', 'tags', 'source_scan', 'scan_index']) {
+    assert.match(sql, new RegExp(`\\b${column}\\b`), `missing column: ${column}`);
+  }
+  assert.match(sql, /insert into storage\.buckets[\s\S]*?'archive'/);
+});

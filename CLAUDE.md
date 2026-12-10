@@ -13,6 +13,12 @@ writes a one-line summary; Voyage embeds the body for semantic search. The UI is
 a reverse-chronological feed with hybrid (semantic + keyword) search and tag
 filtering.
 
+It also hosts the **Archive** (`/archive`): drop a flatbed scan of cards,
+photos or tickets and every item on it is detected and cut out in the browser
+as its own transparent PNG; Claude reads what is printed on each one
+(identify), researches it with web search (research), and the cutouts are
+kept in Supabase Storage with their metadata. See [Archive](#archive).
+
 - **Live:** https://capture-sage-two.vercel.app
 - **Deploy:** Vercel auto-deploys from `main` (see [Deploy flow](#deploy-flow)).
 - **Repo:** `ecaliva-grnhs/capture`
@@ -73,6 +79,67 @@ thought to an IndexedDB outbox and replays it on reconnect.
   reporting `remaining`. Run by the Vercel cron (see below) and callable
   manually.
 
+## Archive
+
+Everything under `lib/scan/` is **pure JS over RGBA buffers, no dependencies**,
+so the same code runs in the browser (from a canvas `ImageData`) and in Node
+tests (from `tests/helpers/png.js`, a tiny PNG codec). Keep it that way: no
+DOM, no Node APIs in `lib/scan/`.
+
+### Detection (`lib/scan/segment.js`)
+
+`segmentScan(image)` → `{ items: [{ id, bbox, quad, angle, width, height }] }`
+in full-resolution pixels. Pipeline: downscale to ~700px → bed colour = median
+of the border band (items often touch the edge) → threshold → opening (kills
+hairs and the dark lid line along the scan edge; the erosion treats the world
+outside the image as background so edge lines die) → closing → connected
+components → `refineBlob` → `applySizePrior` → `dropNested` → reading order.
+
+- **`refineBlob`** fills each blob's interior holes (fat pockets or specks;
+  thin pockets are gaps between items and stay open), measures *boxiness*
+  (hull area / min-area-rect area — robust to pale card interiors, unlike
+  fill ratio), and if the blob is not boxy, or might be flush neighbours,
+  erodes until a neck breaks, reconstructs each piece geodesically, and
+  accepts the split only if the pieces are boxy and account for the parent.
+- **`applySizePrior`** — sheets of same-size cards are the common case. When
+  ≥3 items share a size, stacked fragments whose union is one unit are
+  merged (a pale card whose middle vanished) and items that are a whole grid
+  of units are cut into units (cards lying flush with no visible seam).
+- Tunables are in `SEGMENT_DEFAULTS`; `tests/scan.test.js` asserts 9/9 cards
+  on `tests/fixtures/card-sheet.png` (the beaded/painted art-card sheet). Run
+  it after any change — it is the regression guard for the whole pipeline.
+
+### Cutout (`lib/scan/extract.js`)
+
+`extractItem(image, item, { pad, cornerRadius, maxSize })` de-rotates the
+rectangle with bilinear sampling and makes everything outside it transparent.
+`lib/scan/zip.js` is a store-only ZIP writer for "download all".
+
+### Identify / research (`lib/archive/`)
+
+- `identify.js` — Claude vision with **structured output** (`output_config.format`
+  JSON schema, `IDENTIFY_SCHEMA`): title, subject, year, brand, set, number,
+  team, position, sport, transcribed text, condition, tags, confidence. The
+  prompt says *transcribe, don't guess*; nulls are honest.
+- `research.js` — same, plus the `web_search_20260318` server tool; resumes
+  `pause_turn` up to 4 times; returns identification, origin, rarity, value
+  estimate and sources. The two together are the "bonus" and "bonus bonus".
+- Both go through `client.js` (`getArchiveClient`, Opus 5.5 by default via
+  `ARCHIVE_MODEL`, 55 s timeout, server-side refusal fallback). Both accept an
+  injected `client` for tests (`tests/archive.test.js`). Forced `tool_choice`
+  is **not** available on Opus 5.5 — that is why these use structured output
+  rather than the forced tool call `lib/anthropic.js` uses on Haiku.
+- `items.js` — one row in `collection_items` + one PNG in the private
+  `archive` storage bucket per cutout; list/get responses carry 1-hour signed
+  URLs so the browser never holds a storage credential.
+
+### Browser flow (`components/archive/ScanWorkbench.jsx`)
+
+Decode (`createImageBitmap`, capped at 4000px) → `segmentScan` → render each
+cutout to a canvas → PNG blob. Identify/research send a ≤1600px JPEG of the
+cutout; save sends the full PNG as base64. All on the main thread (≈1 s for a
+9-up sheet); a worker is the obvious next step if scans get huge.
+
 ## Security model
 
 - **Fails closed.** Every route except `GET /api/health` requires `CAPTURE_TOKEN`
@@ -107,6 +174,11 @@ All require the capture token except `GET /api/health`. Handlers live under
 | `GET` | `/api/search?q=&tag=&limit=&offset=` | Hybrid semantic + full-text search. |
 | `GET` | `/api/tags?tag=` | Filter-aware tag counts. |
 | `GET|POST` | `/api/maintenance/backfill?limit=` | Repair degraded entries (cron + manual). |
+| `POST` | `/api/archive/items` | Save a cutout `{ image: <base64 png>, filename?, meta?, … }`. `201`. |
+| `GET` | `/api/archive/items?limit=&before=&tag=` | Collection, newest first, with signed image URLs. |
+| `GET|PATCH|DELETE` | `/api/archive/items/:id` | Read / edit (`title`, `tags`, `meta`, `research`, `notes`) / remove (row + file). |
+| `POST` | `/api/archive/identify` | `{ image }` or `{ id }` → what is printed on the item (Claude vision). |
+| `POST` | `/api/archive/research` | `{ image, metadata? }` or `{ id }` → what it is, rarity, value, sources (Claude + web search). |
 | `GET` | `/api/health` | **Unauthenticated.** Lists missing required env var *names* only. |
 | `GET` | `/manifest.webmanifest` | PWA manifest (route handler, not a static file). |
 
@@ -133,13 +205,19 @@ uses `.env.local`. Set the same names in the Vercel project.
 - `MAX_BODY_CHARS` — ingest size cap, default `20000`.
 - `RATE_LIMIT_MAX` / `RATE_LIMIT_WINDOW_SEC` — default `60` per `60`s.
 - `DEDUPE_WINDOW_SEC` — duplicate-collapse window, default `300`.
+- `ARCHIVE_MODEL` — identify/research model, default `claude-opus-5-5`.
+- `ARCHIVE_TIMEOUT_MS` — per-call budget, default `55000`.
+- `ARCHIVE_BUCKET` — storage bucket for cutouts, default `archive`.
+- `ARCHIVE_MAX_IMAGE_BYTES` — cutout upload cap, default 12 MiB.
 
 ## Database
 
 - Single source of truth: **`supabase/schema.sql`** — idempotent, safe to re-run.
   Already applied to the live project. Run it in the Supabase SQL editor after
   changes.
-- Table `entries` plus `rate_limit_hits`. Key server-side functions:
+- Tables `entries`, `rate_limit_hits` and `collection_items` (the archive),
+  plus the private `archive` storage bucket (created by the same SQL). Key
+  server-side functions:
   `search_entries()` (RRF hybrid search), `tag_counts()`, `check_rate_limit()`.
 - **Embedding dimension is `vector(1024)` to match `voyage-3.5`.** Changing the
   embedding model means changing the column **and** `search_entries()` together;
@@ -206,6 +284,7 @@ larger UI work.
 ```
 app/
   page.jsx                     feed + search + compose (client)
+  archive/page.jsx             scan workbench + collection (client)
   layout.jsx                   metadata, PWA/apple-web-app config
   globals.css                  all styling (no framework)
   manifest.webmanifest/route.js
@@ -216,7 +295,12 @@ app/
     tags/route.js              tag counts
     health/route.js            unauthenticated config check
     maintenance/backfill/route.js   repair pass (cron + manual)
+    archive/items/route.js     POST save cutout, GET collection
+    archive/items/[id]/route.js GET, PATCH, DELETE
+    archive/identify/route.js  Claude vision → printed metadata
+    archive/research/route.js  Claude + web search → identification, value, sources
 components/                    EntryCard, ComposeSheet, TokenGate
+  archive/                     ScanWorkbench, CollectionGrid, ItemMeta
 lib/
   env.js                       env access + CONFIG tunables
   auth.js                      token guards (capture + cron)
@@ -230,8 +314,18 @@ lib/
   http.js / errors.js          ApiError + route() wrapper
   client/api.js                browser fetch helper + token
   client/outbox.js             IndexedDB offline queue
+  client/scan.js               decode scan, render cutouts, download/zip
+  scan/segment.js              item detection (pure JS, no deps)
+  scan/extract.js              de-rotated transparent cutout
+  scan/zip.js                  store-only ZIP writer
+  archive/client.js            Claude client for archive calls
+  archive/identify.js          structured-output identification
+  archive/research.js          web-search research
+  archive/items.js             collection_items + storage bucket
 public/sw.js                   service worker (network-first navigations)
 supabase/schema.sql            full DB schema (idempotent)
 tests/                         node:test unit tests (no network/DB)
+  fixtures/card-sheet.png      9-up sample scan for the detector tests
+  helpers/png.js               tiny PNG codec for tests
 vercel.json                    daily backfill cron
 ```
