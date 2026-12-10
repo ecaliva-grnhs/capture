@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { identifyItem, normalizeIdentification, IDENTIFY_SCHEMA } from '../lib/archive/identify.js';
 import { researchItem, normalizeResearch, searchedUrls } from '../lib/archive/research.js';
 import { imageSource, parseJsonText } from '../lib/archive/client.js';
-import { decodePngPayload, tagList, countFacets, mergeBulkPatch, idList, filterText, listItems, SORTS } from '../lib/archive/items.js';
+import { decodePngPayload, tagList, safeName, countFacets, mergeBulkPatch, idList, filterText, listItems, SORTS } from '../lib/archive/items.js';
 
 const PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 
@@ -206,4 +206,10 @@ test('listItems applies filters, search, sort and offset paging', async () => {
   assert.deepEqual(calls.find((c) => c[0] === 'order').slice(1), ['meta->>year', { ascending: false, nullsFirst: false }]);
   assert.deepEqual(calls.find((c) => c[0] === 'range').slice(1), [3, 3]);
   assert.ok(Object.keys(SORTS).includes('newest'));
+});
+
+test('safeName keeps the Last-First_Year_Team_Brand case and underscores', () => {
+  assert.equal(safeName('Smith-Ozzie_1988_Cardinals_Topps.png', 'x'), 'Smith-Ozzie_1988_Cardinals_Topps.png');
+  assert.equal(safeName('../etc/passwd', 'x'), 'etc-passwd.png');
+  assert.equal(safeName('', 'item-1'), 'item-1.png');
 });

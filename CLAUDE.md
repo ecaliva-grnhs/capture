@@ -115,6 +115,15 @@ components → `refineBlob` → `applySizePrior` → `dropNested` → reading or
 rectangle with bilinear sampling and makes everything outside it transparent.
 `lib/scan/zip.js` is a store-only ZIP writer for "download all".
 
+**File names** (`itemFileName`): `Last-First_Year_Team_Brand.png`, e.g.
+`Smith-Ozzie_1988_Cardinals_Topps.png`. Subject is written Last-First with
+suffixes kept (`Griffey-Ken-Jr`); 1-word or 5+-word subjects stay in order;
+missing fields are skipped; punctuation is dropped, spaces become hyphens.
+Falls back to the title, then `item-03.png`. The workbench de-duplicates
+within a sheet (`_2`), and identify-by-id updates a saved item's download
+name (`filename`), not its storage path. `safeName` on the server keeps
+case and underscores.
+
 ### Identify / research (`lib/archive/`)
 
 - `identify.js` — Claude vision with **structured output** (`output_config.format`

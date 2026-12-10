@@ -28,6 +28,16 @@ import ItemMeta from './ItemMeta';
 
 const DEFAULT_OPTIONS = { pad: 2, cornerRadius: 0, sameSize: true };
 
+/** Two Ozzie Smiths on one sheet: the second becomes Smith-Ozzie_…_2.png. */
+function uniqueName(name, taken) {
+  if (!taken.has(name)) return name;
+  const base = name.replace(/\.png$/i, '');
+  for (let n = 2; ; n++) {
+    const candidate = `${base}_${n}.png`;
+    if (!taken.has(candidate)) return candidate;
+  }
+}
+
 /** Detector settings: with "same size" on, two agreeing items are enough to set the unit size and the tolerance is wider. */
 const detectOptions = (o) => (o.sameSize ? { sizePriorMin: 2, sizeTolerance: 0.2 } : { sizePriorMin: 1000 });
 
@@ -245,7 +255,10 @@ export default function ScanWorkbench({ onSaved, onAuthError }) {
     withBusy(c.id, 'Identifying…', async () => {
       const image = await previewForModel(c.blob);
       const { meta } = await apiFetch('/api/archive/identify', { method: 'POST', body: { image } });
-      patch(c.id, { meta, filename: itemFileName(c.id, meta) });
+      setCutouts((prev) => {
+        const taken = new Set(prev.filter((o) => o.id !== c.id).map((o) => o.filename));
+        return prev.map((o) => (o.id === c.id ? { ...o, meta, filename: uniqueName(itemFileName(c.id, meta), taken) } : o));
+      });
     });
 
   const research = (c) =>

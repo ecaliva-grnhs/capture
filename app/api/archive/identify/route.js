@@ -2,6 +2,7 @@ import { requireCaptureToken } from '@/lib/auth';
 import { enforceRateLimit, bucketFor } from '@/lib/ratelimit';
 import { identifyItem } from '@/lib/archive/identify';
 import { getItem, readItemImage, updateItem } from '@/lib/archive/items';
+import { itemFileName } from '@/lib/scan/extract';
 import { badRequest, jsonOk, route } from '@/lib/http';
 
 export const runtime = 'nodejs';
@@ -32,11 +33,15 @@ export const POST = route('POST /api/archive/identify', async (req) => {
     const item = await getItem(payload.id);
     const image = await readItemImage(item);
     const meta = await identifyItem({ image, mediaType: 'image/png', hint });
+    const merged = { ...(item.meta || {}), ...meta };
     const updated = await updateItem(item.id, {
-      meta: { ...(item.meta || {}), ...meta },
+      meta: merged,
       title: meta.title,
       category: meta.category,
       tags: meta.tags,
+      // The download name follows the identification (Last-First_Year_Team_Brand);
+      // the stored file keeps its path.
+      filename: merged.subject || merged.title ? itemFileName(item.scan_index || 1, merged) : undefined,
     });
     return jsonOk({ meta, item: updated });
   }

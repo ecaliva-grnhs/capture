@@ -12,7 +12,7 @@ import {
   findUnit,
   dropNested,
 } from '../lib/scan/segment.js';
-import { extractItem, itemFileName } from '../lib/scan/extract.js';
+import { extractItem, itemFileName, lastFirst, namePart } from '../lib/scan/extract.js';
 import { zipStore, crc32 } from '../lib/scan/zip.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -128,12 +128,24 @@ test('extractItem pads, rounds corners and caps size', () => {
   assert.ok(Math.max(small.width, small.height) <= 50);
 });
 
-test('itemFileName builds a slug from metadata, falls back to an index', () => {
+test('itemFileName follows Last-First_Year_Team_Brand, falls back to title then index', () => {
   assert.equal(itemFileName(3), 'item-03.png');
   assert.equal(
-    itemFileName(3, { year: 1982, brand: 'Topps', title: 'Dave Collins #??' }),
-    '1982-topps-dave-collins.png'
+    itemFileName(3, { subject: 'Ozzie Smith', year: 1988, team: 'Cardinals', brand: 'Topps' }),
+    'Smith-Ozzie_1988_Cardinals_Topps.png'
   );
+  assert.equal(
+    itemFileName(1, { subject: 'Ken Griffey Jr.', year: '1989', team: 'Seattle Mariners', brand: 'Upper Deck' }),
+    'Griffey-Ken-Jr_1989_Seattle-Mariners_Upper-Deck.png'
+  );
+  // Missing fields are skipped, not left as gaps; punctuation is dropped.
+  assert.equal(itemFileName(1, { subject: "Paul O'Neill", brand: 'O-Pee-Chee' }), 'ONeill-Paul_O-Pee-Chee.png');
+  assert.equal(itemFileName(1, { subject: 'Twins Leaders', year: 'c. 1987' }), 'Leaders-Twins_1987.png');
+  // Title only (not a person): kept in order.
+  assert.equal(itemFileName(2, { title: 'Eiffel Tower postcard' }), 'Eiffel-Tower-postcard.png');
+  assert.equal(lastFirst('Ichiro'), 'Ichiro');
+  assert.equal(lastFirst('Jean-Claude Van Damme'), 'Damme-Jean-Claude-Van');
+  assert.equal(namePart('José Canseco'), 'Jose-Canseco');
 });
 
 test('minAreaRect recovers an axis-aligned and a rotated box', () => {
